@@ -52,31 +52,45 @@
 - name: Setup Nginx Web Server
   hosts: all
   gather_facts: true
+  vars:
+    # macOS에서 Ansible shell은 로그인 셸이 아니라 PATH에 Homebrew 경로가 없을 수 있어 명시
+    # (/usr/local = Intel Mac, /opt/homebrew = Apple Silicon)
+    mac_env:
+      PATH: "/usr/local/bin:/usr/local/sbin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/bin:/bin:/usr/sbin:/sbin"
+    mac_nginx_pid: /usr/local/var/run/nginx/nginx.pid
   tasks:
+    # 지원하지 않는 OS면 조용히 skip되지 않도록 즉시 실패 처리
+    - name: Fail on unsupported OS
+      ansible.builtin.fail:
+        msg: "지원하지 않는 OS입니다: {{ ansible_facts['os_family'] }}"
+      when: ansible_facts['os_family'] not in ['Debian', 'Darwin']
+
     # Nginx 설치 (Linux/macOS)
     - name: (Linux) Install Nginx using apt
-      apt:
+      ansible.builtin.apt:
         name: nginx
         state: present
         update_cache: yes
       when: ansible_facts['os_family'] == "Debian"
       become: true
 
+    # 이미 설치돼 있으면 건너뛰고, 설치 실패는 숨기지 않음 (기존 '|| true' 제거)
     - name: (macOS) Install Nginx via brew
-      shell: brew install nginx || true
+      ansible.builtin.shell: brew list nginx > /dev/null 2>&1 || brew install nginx
+      environment: "{{ mac_env }}"
       when: ansible_facts['os_family'] == "Darwin"
       register: brew_res
-      changed_when: "'Installing' in brew_res.stdout"
+      changed_when: "'nginx' in brew_res.stdout"
 
     - name: Set OS specific variables
-      set_fact:
+      ansible.builtin.set_fact:
         # 충돌 방지를 위해 고유한 설정 파일명 사용
         nginx_conf_dest: "{{ (ansible_facts['os_family'] == 'Darwin') | ternary('/usr/local/etc/nginx/servers/my_web.conf', '/etc/nginx/conf.d/my_web.conf') }}"
         web_root: "{{ (ansible_facts['os_family'] == 'Darwin') | ternary('/usr/local/var/www', '/var/www/html') }}"
 
     # 충돌 방지를 위해 기본 설정 파일 제거
     - name: (Linux) Remove default nginx config to avoid conflict
-      file:
+      ansible.builtin.file:
         path: "{{ item }}"
         state: absent
       loop:
@@ -84,10 +98,11 @@
         - /etc/nginx/sites-available/default
       when: ansible_facts['os_family'] == "Debian"
       become: true
+      notify: nginx config changed
 
     # Nginx 설정 배포 (copy 모듈로 인라인 작성하여 파일 누락 방지)
     - name: Configure Nginx to listen on 9999
-      copy:
+      ansible.builtin.copy:
         dest: "{{ nginx_conf_dest }}"
         content: |
           server {
@@ -100,16 +115,15 @@
               }
           }
       become: "{{ ansible_facts['os_family'] == 'Debian' }}"
-      notify: Restart Nginx
+      notify: nginx config changed
 
-    # index.html 배포 (기존 템플릿 파일 유지)
+    # index.html 배포 (정적 파일이라 Nginx 재시작 불필요)
     - name: Deploy dynamic index.html using template
-      template:
+      ansible.builtin.template:
         src: ./index.html.j2
         dest: "{{ web_root }}/index.html"
         mode: '0644'
       become: "{{ ansible_facts['os_family'] == 'Debian' }}"
-      notify: Restart Nginx
 
     # ★리눅스 Nginx 서비스가 꺼져있다면 무조건 시작하고, 부팅 시 자동 시작되도록 보장
     - name: (Linux) Ensure Nginx is running and enabled
@@ -120,24 +134,48 @@
       when: ansible_facts['os_family'] == "Debian"
       become: true
 
-    # macOS Nginx 관리
-    - name: (macOS) Start/Reload Nginx
-      shell: |
-        NGINX_BIN=$(which nginx || echo "/usr/local/bin/nginx")
-        if ! pgrep nginx > /dev/null; then
-          $NGINX_BIN -g "daemon on; pid /usr/local/var/run/nginx/nginx.pid;"
+    # macOS: 꺼져 있을 때만 시작 (설정 변경 시 reload는 아래 handler가 담당)
+    # 프로세스 이름이 "nginx: master process" 형태이므로 '^nginx' 패턴으로 확인
+    - name: (macOS) Start Nginx if not running
+      ansible.builtin.shell: |
+        if ! pgrep '^nginx' > /dev/null; then
+          nginx -t && nginx -g "daemon on; pid {{ mac_nginx_pid }};" && echo "STARTED"
         else
-          $NGINX_BIN -g "pid /usr/local/var/run/nginx/nginx.pid;" -s reload
+          echo "Already running"
         fi
+      environment: "{{ mac_env }}"
       when: ansible_facts['os_family'] == "Darwin"
+      register: mac_start_res
+      changed_when: "'STARTED' in mac_start_res.stdout"
+
+    # 9999 포트로 실제 응답하는지 확인 (handler 실행 후 검증하도록 먼저 flush)
+    - name: Apply pending config reloads
+      ansible.builtin.meta: flush_handlers
+
+    - name: Verify Nginx responds on 9999
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:9999/"
+        status_code: 200
+      register: web_check
+      until: web_check.status == 200
+      retries: 5
+      delay: 2
 
   handlers:
-    - name: Restart Nginx
-      service:
+    - name: (Linux) Restart Nginx
+      ansible.builtin.systemd:
         name: nginx
         state: restarted
       become: true
       when: ansible_facts['os_family'] == "Debian"
+      listen: nginx config changed
+
+    - name: (macOS) Reload Nginx
+      ansible.builtin.shell: |
+        nginx -t && nginx -g "pid {{ mac_nginx_pid }};" -s reload
+      environment: "{{ mac_env }}"
+      when: ansible_facts['os_family'] == "Darwin"
+      listen: nginx config changed
 
 # ==========================================
 # 3. 임시 파일 정리 (Localhost)
