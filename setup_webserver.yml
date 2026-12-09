@@ -59,20 +59,20 @@
         name: nginx
         state: present
         update_cache: yes
-      when: ansible_os_family == "Debian"
+      when: ansible_facts['os_family'] == "Debian"
       become: true
 
     - name: (macOS) Install Nginx via brew
       shell: brew install nginx || true
-      when: ansible_os_family == "Darwin"
+      when: ansible_facts['os_family'] == "Darwin"
       register: brew_res
       changed_when: "'Installing' in brew_res.stdout"
 
     - name: Set OS specific variables
       set_fact:
         # 충돌 방지를 위해 고유한 설정 파일명 사용
-        nginx_conf_dest: "{{ (ansible_os_family == 'Darwin') | ternary('/usr/local/etc/nginx/servers/my_web.conf', '/etc/nginx/conf.d/my_web.conf') }}"
-        web_root: "{{ (ansible_os_family == 'Darwin') | ternary('/usr/local/var/www', '/var/www/html') }}"
+        nginx_conf_dest: "{{ (ansible_facts['os_family'] == 'Darwin') | ternary('/usr/local/etc/nginx/servers/my_web.conf', '/etc/nginx/conf.d/my_web.conf') }}"
+        web_root: "{{ (ansible_facts['os_family'] == 'Darwin') | ternary('/usr/local/var/www', '/var/www/html') }}"
 
     # 충돌 방지를 위해 기본 설정 파일 제거
     - name: (Linux) Remove default nginx config to avoid conflict
@@ -82,7 +82,7 @@
       loop:
         - /etc/nginx/sites-enabled/default
         - /etc/nginx/sites-available/default
-      when: ansible_os_family == "Debian"
+      when: ansible_facts['os_family'] == "Debian"
       become: true
 
     # Nginx 설정 배포 (copy 모듈로 인라인 작성하여 파일 누락 방지)
@@ -99,7 +99,7 @@
                   try_files $uri $uri/ =404;
               }
           }
-      become: "{{ ansible_os_family == 'Debian' }}"
+      become: "{{ ansible_facts['os_family'] == 'Debian' }}"
       notify: Restart Nginx
 
     # index.html 배포 (기존 템플릿 파일 유지)
@@ -108,7 +108,7 @@
         src: ./index.html.j2
         dest: "{{ web_root }}/index.html"
         mode: '0644'
-      become: "{{ ansible_os_family == 'Debian' }}"
+      become: "{{ ansible_facts['os_family'] == 'Debian' }}"
       notify: Restart Nginx
 
     # ★리눅스 Nginx 서비스가 꺼져있다면 무조건 시작하고, 부팅 시 자동 시작되도록 보장
@@ -117,7 +117,7 @@
         name: nginx
         state: started
         enabled: true
-      when: ansible_os_family == "Debian"
+      when: ansible_facts['os_family'] == "Debian"
       become: true
 
     # macOS Nginx 관리
@@ -129,7 +129,7 @@
         else
           $NGINX_BIN -g "pid /usr/local/var/run/nginx/nginx.pid;" -s reload
         fi
-      when: ansible_os_family == "Darwin"
+      when: ansible_facts['os_family'] == "Darwin"
 
   handlers:
     - name: Restart Nginx
@@ -137,7 +137,7 @@
         name: nginx
         state: restarted
       become: true
-      when: ansible_os_family == "Debian"
+      when: ansible_facts['os_family'] == "Debian"
 
 # ==========================================
 # 3. 임시 파일 정리 (Localhost)
