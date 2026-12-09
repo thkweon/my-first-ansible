@@ -139,7 +139,8 @@
     - name: (macOS) Start Nginx if not running
       ansible.builtin.shell: |
         if ! pgrep '^nginx' > /dev/null; then
-          nginx -t && nginx -g "daemon on; pid {{ mac_nginx_pid }};" && echo "STARTED"
+          # -t(설정 검사)에도 같은 pid 경로를 줘야 기본 경로(/usr/local/var/run/nginx.pid) 권한 오류가 안 남
+          nginx -t -g "pid {{ mac_nginx_pid }};" && nginx -g "daemon on; pid {{ mac_nginx_pid }};" && echo "STARTED"
         else
           echo "Already running"
         fi
@@ -172,7 +173,7 @@
 
     - name: (macOS) Reload Nginx
       ansible.builtin.shell: |
-        nginx -t && nginx -g "pid {{ mac_nginx_pid }};" -s reload
+        nginx -t -g "pid {{ mac_nginx_pid }};" && nginx -g "pid {{ mac_nginx_pid }};" -s reload
       environment: "{{ mac_env }}"
       when: ansible_facts['os_family'] == "Darwin"
       listen: nginx config changed
